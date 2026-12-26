@@ -44,7 +44,10 @@ jobs:
             # this run. Keep that release and add (or replace) the plugin files.
             gh release upload "$tag" main.js manifest.json styles.css --clobber
           else
-            gh release create "$tag" \
+            # A version such as 0.6.0-beta.1 is a test release.
+            flags=""
+            case "$tag" in *-*) flags="--prerelease" ;; esac
+            gh release create "$tag" $flags \
               --title="$tag" \
               --generate-notes \
               main.js manifest.json styles.css

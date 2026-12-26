@@ -19,9 +19,17 @@ test("withGenerations turns a depth block into a generations block", () => {
 	assert.equal(withGenerations("depth: 3\nseed: [[A]]\nancestors: 9", g(1, 1)), "ancestors: 1\ndescendants: 1\nseed: [[A]]");
 	// Neither: straight after the seed, keeping comments and indentation.
 	assert.equal(withGenerations("# family\n  seed: [[A]]\n  height: 300", g(0, 5)), "# family\n  seed: [[A]]\n  ancestors: 0\n  descendants: 5\n  height: 300");
-	const back = parseBlockOptions(withGenerations("seed: [[A]]\ndepth: 3", g(3, 1)), { depth: 3, height: 500, ancestors: 2, descendants: 2 });
+	const back = parseBlockOptions(withGenerations("seed: [[A]]\ndepth: 3", g(3, 1)));
 	assert.deepEqual(back.generations, g(3, 1));
 	assert.deepEqual(back.problems, []);
+});
+
+test("the whole family needs no lines, and an empty block can be limited", () => {
+	assert.equal(withGenerations("seed: [[A]]\nancestors: 1\ndescendants: 1\nheight: 400", null), "seed: [[A]]\nheight: 400");
+	assert.equal(withGenerations("ancestors: 1\ndescendants: 1", null), "");
+	assert.equal(withGenerations("", g(2, 2)), "ancestors: 2\ndescendants: 2");
+	assert.deepEqual(rewriteBody(["```lineage", "```"], 0, 1, "", "ancestors: 2"), ["ancestors: 2"]);
+	assert.deepEqual(rewriteBody(["```lineage", "ancestors: 2", "```"], 0, 2, "ancestors: 2", ""), []);
 });
 
 test("rewriteBody only touches a block that still holds the expected text", () => {

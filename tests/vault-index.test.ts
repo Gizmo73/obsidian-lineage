@@ -29,7 +29,7 @@ test("adding a Mother link updates the tree without a rebuild", () => {
 	change("X.md", { aliases: ["Xavier"], Mother: "[[A]]" });
 	assert.equal(calls(), 1);
 	assert.deepEqual(index.store.children("A.md").sort(), ["B.md", "X.md"]);
-	assert.equal(buildTree(index.store, "A.md", 1).persons.size, 3);
+	assert.equal(buildTree(index.store, "A.md", null).persons.size, 3);
 });
 
 test("edits that do not touch relationships do not redraw", () => {

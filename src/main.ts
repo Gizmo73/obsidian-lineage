@@ -1,19 +1,21 @@
 import { Plugin } from "obsidian";
+import { createApi, LineageApi } from "./api";
 import { LineageBlock } from "./block";
 import { insertFamilyTree } from "./insert-command";
 import { HOVER_SOURCE } from "./links";
-import { renderMarriedCodes } from "./married-inline";
 import { DEFAULT_SETTINGS, LineageSettings, LineageSettingTab } from "./settings";
 import { VaultIndex } from "./vault-index";
 
 export default class LineagePlugin extends Plugin {
 	settings: LineageSettings = { ...DEFAULT_SETTINGS };
 	index!: VaultIndex;
-	private settingsListeners = new Set<() => void>();
+	/** For other plugins. */
+	api!: LineageApi;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
 		this.index = new VaultIndex(this.app, () => this.settings);
+		this.api = createApi(this.index);
 
 		this.registerEvent(this.app.metadataCache.on("changed", (file, _data, cache) => this.index.onMetadataChanged(file, cache)));
 		this.registerEvent(this.app.metadataCache.on("resolved", () => this.index.onResolved()));
@@ -24,7 +26,6 @@ export default class LineagePlugin extends Plugin {
 		this.registerMarkdownCodeBlockProcessor("lineage", (source, el, ctx) => {
 			ctx.addChild(new LineageBlock(this, el, source, ctx));
 		});
-		this.registerMarkdownPostProcessor((el, ctx) => renderMarriedCodes(this, el, ctx));
 		this.addCommand({
 			id: "insert-family-tree",
 			name: "Insert family tree",
@@ -33,20 +34,16 @@ export default class LineagePlugin extends Plugin {
 		this.addSettingTab(new LineageSettingTab(this.app, this));
 	}
 
-	/** Open trees re-render when settings change. Returns an unsubscribe function. */
-	onSettingsChange(fn: () => void): () => void {
-		this.settingsListeners.add(fn);
-		return () => this.settingsListeners.delete(fn);
-	}
-
 	async loadSettings(): Promise<void> {
-		this.settings = { ...DEFAULT_SETTINGS, ...((await this.loadData()) ?? {}) };
+		// Only the settings there still are.
+		const saved = ((await this.loadData()) ?? {}) as Partial<LineageSettings>;
+		const known = Object.keys(DEFAULT_SETTINGS).filter((key) => key in saved);
+		this.settings = { ...DEFAULT_SETTINGS, ...Object.fromEntries(known.map((key) => [key, saved[key as keyof LineageSettings]])) };
 	}
 
 	/** Pass true when property names changed, so the index is rebuilt. */
 	async saveSettings(reindex: boolean): Promise<void> {
 		await this.saveData(this.settings);
 		if (reindex) this.index.invalidate();
-		else this.settingsListeners.forEach((fn) => fn());
 	}
 }

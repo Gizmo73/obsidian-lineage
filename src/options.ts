@@ -1,27 +1,23 @@
 import type { Generations } from "./graph";
 
 export interface BlockOptions {
+	/** Null means the note the block is in. */
 	seed: string | null;
-	depth: number;
 	height: number;
-	/** Set when the block gives ancestors or descendants; the tree then counts generations, not hops. */
+	/** Null means the whole family. */
 	generations: Generations | null;
 	problems: string[];
 }
 
-export interface BlockDefaults {
-	depth: number;
-	height: number;
-	ancestors: number;
-	descendants: number;
-}
-
-const MINIMUM = { depth: 0, height: 100, ancestors: 0, descendants: 0 };
+/** For a limit the block leaves out, and to start from when the whole family is limited. */
+export const START_LIMITS: Generations = { ancestors: 2, descendants: 2 };
+const DEFAULTS = { height: 500, ...START_LIMITS };
+const MINIMUM = { height: 100, ancestors: 0, descendants: 0 };
 type NumberKey = keyof typeof MINIMUM;
 
 /** Parse the `key: value` lines of a lineage block. */
-export function parseBlockOptions(source: string, defaults: BlockDefaults): BlockOptions {
-	const opts: BlockOptions = { seed: null, depth: defaults.depth, height: defaults.height, generations: null, problems: [] };
+export function parseBlockOptions(source: string): BlockOptions {
+	const opts: BlockOptions = { seed: null, height: DEFAULTS.height, generations: null, problems: [] };
 	const given: Partial<Record<NumberKey, number>> = {};
 	for (const raw of source.split("\n")) {
 		const line = raw.trim();
@@ -40,24 +36,24 @@ export function parseBlockOptions(source: string, defaults: BlockDefaults): Bloc
 		} else if (key in MINIMUM) {
 			const k = key as NumberKey;
 			const n = Number(value);
-			if (!Number.isInteger(n) || n < MINIMUM[k]) {
-				opts.problems.push(`${k} must be a whole number of at least ${MINIMUM[k]}. Using ${defaults[k]}.`);
-				given[k] = defaults[k];
+			if (!value || !Number.isInteger(n) || n < MINIMUM[k]) {
+				opts.problems.push(`${k} must be a whole number of at least ${MINIMUM[k]}. Using ${DEFAULTS[k]}.`);
+				given[k] = DEFAULTS[k];
 			} else {
 				given[k] = n;
 			}
+		} else if (key === "depth") {
+			opts.problems.push("depth is no longer used. Without it you get the whole family; use ancestors and descendants to show less.");
 		} else {
 			opts.problems.push(`Unknown option "${m[1]}".`);
 		}
 	}
-	if (given.depth !== undefined) opts.depth = given.depth;
 	if (given.height !== undefined) opts.height = given.height;
 	if (given.ancestors !== undefined || given.descendants !== undefined) {
 		opts.generations = {
-			ancestors: given.ancestors ?? defaults.ancestors,
-			descendants: given.descendants ?? defaults.descendants,
+			ancestors: given.ancestors ?? DEFAULTS.ancestors,
+			descendants: given.descendants ?? DEFAULTS.descendants,
 		};
-		if (given.depth !== undefined) opts.problems.push("depth is ignored when ancestors or descendants is given.");
 	}
 	return opts;
 }
@@ -65,15 +61,15 @@ export function parseBlockOptions(source: string, defaults: BlockDefaults): Bloc
 const LIMIT_KEY = /^(\s*)(depth|ancestors|descendants)\s*:/i;
 
 /**
- * The block's source with ancestors and descendants set, and any depth line
- * dropped. Other lines keep their order. The two lines go where the first
- * depth, ancestors or descendants line was, or else straight after the seed.
+ * The block's source with ancestors and descendants set, or without them for
+ * the whole family. Any old depth line is dropped. Other lines keep their order.
+ * The two lines go where the first of them was, or else straight after the seed.
  */
-export function withGenerations(source: string, { ancestors, descendants }: Generations): string {
+export function withGenerations(source: string, limits: Generations | null): string {
 	const out: string[] = [];
 	let at = -1;
 	let indent = "";
-	for (const line of source.split("\n")) {
+	for (const line of source.trim() ? source.split("\n") : []) {
 		const m = LIMIT_KEY.exec(line);
 		if (!m) {
 			out.push(line);
@@ -84,12 +80,13 @@ export function withGenerations(source: string, { ancestors, descendants }: Gene
 			indent = m[1];
 		}
 	}
+	if (!limits) return out.join("\n");
 	if (at < 0) {
 		const seed = out.findIndex((l) => /^\s*seed\s*:/i.test(l));
 		at = seed >= 0 ? seed + 1 : out.length;
 		indent = seed >= 0 ? (/^\s*/.exec(out[seed]) as RegExpExecArray)[0] : "";
 	}
-	out.splice(at, 0, `${indent}ancestors: ${ancestors}`, `${indent}descendants: ${descendants}`);
+	out.splice(at, 0, `${indent}ancestors: ${limits.ancestors}`, `${indent}descendants: ${limits.descendants}`);
 	return out.join("\n");
 }
 
@@ -117,5 +114,6 @@ export function rewriteBody(lines: string[], start: number, end: number, oldBody
 	};
 	const current = lines.slice(start + 1, end).map(strip);
 	if (current.some((l) => l === null) || tidy(current as string[]) !== tidy(oldBody.split("\n"))) return null;
+	if (!newBody) return [];
 	return newBody.split("\n").map((l) => (l ? prefix + l : prefix.trimEnd()));
 }

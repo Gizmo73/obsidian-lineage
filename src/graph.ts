@@ -6,12 +6,9 @@ export interface Generations {
 	descendants: number;
 }
 
-/** How far a tree reaches: relationship hops in any direction, or generations up and down. */
-export type Reach = number | Generations;
-
-/** Collect the people to draw from the seed, then the edges between them. */
-export function buildTree(source: GraphSource, seed: PersonId, reach: Reach): Tree {
-	const included = typeof reach === "number" ? byHops(source, seed, reach) : byGenerations(source, seed, reach);
+/** Collect the people to draw from the seed, then the edges between them. No limits means the whole family. */
+export function buildTree(source: GraphSource, seed: PersonId, limits: Generations | null): Tree {
+	const included = limits ? byGenerations(source, seed, limits) : wholeFamily(source, seed);
 
 	// A child drawn with one parent while the other parent, or whoever raised
 	// them, exists would look wrong, so once either parent is in the tree pull
@@ -80,24 +77,16 @@ export function buildTree(source: GraphSource, seed: PersonId, reach: Reach): Tr
 }
 
 /**
- * Breadth-first walk from the seed. Parent, child, spouse and raised-by edges
- * each cost one hop. Missing notes are shown but never expanded.
+ * Everyone who can be reached through parents, children, spouses and raised-by
+ * links, so in-laws' families too. Missing notes are shown but never expanded.
  */
-function byHops(source: GraphSource, seed: PersonId, depth: number): Set<PersonId> {
-	const dist = new Map<PersonId, number>([[seed, 0]]);
-	const queue: PersonId[] = [seed];
-	while (queue.length) {
-		const id = queue.shift() as PersonId;
-		const d = dist.get(id) as number;
-		if (d >= depth || isMissingId(id)) continue;
-		for (const n of neighbours(source, id)) {
-			if (!dist.has(n)) {
-				dist.set(n, d + 1);
-				queue.push(n);
-			}
-		}
+function wholeFamily(source: GraphSource, seed: PersonId): Set<PersonId> {
+	const found = new Set<PersonId>([seed]);
+	// Adding to a Set while going through it visits the new ones as well.
+	for (const id of found) {
+		if (!isMissingId(id)) for (const n of neighbours(source, id)) found.add(n);
 	}
-	return new Set(dist.keys());
+	return found;
 }
 
 /**

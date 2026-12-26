@@ -1,11 +1,11 @@
-import { App, normalizePath, Notice, TFolder } from "obsidian";
+import { App, normalizePath, Notice } from "obsidian";
 import { Layout } from "./layout";
 import { svgToPdf } from "./pdf";
 import { LineageSettings } from "./settings";
 import { buildExportSvg, serializeSvg } from "./svg";
 
 /**
- * Save the tree into the vault as PDF or SVG. Uses the vault API rather than a
+ * Save the tree next to the note as PDF or SVG. Uses the vault API rather than a
  * browser download, which does nothing on mobile.
  */
 export async function exportTree(
@@ -18,8 +18,7 @@ export async function exportTree(
 ): Promise<void> {
 	const notice = new Notice(`Exporting ${kind.toUpperCase()}…`, 0);
 	try {
-		const folder = await ensureFolder(app, exportFolder(app, settings, sourcePath));
-		const path = uniquePath(app, folder, `${safeName(seedName)} family tree`, kind);
+		const path = uniquePath(app, folderOf(app, sourcePath), `${safeName(seedName)} family tree`, kind);
 		const svg = buildExportSvg(document, layout);
 		if (kind === "svg") {
 			await app.vault.create(path, serializeSvg(svg));
@@ -43,24 +42,9 @@ export async function exportTree(
 	}
 }
 
-function exportFolder(app: App, settings: LineageSettings, sourcePath: string): string {
-	if (settings.exportFolder) return normalizePath(settings.exportFolder);
+function folderOf(app: App, sourcePath: string): string {
 	const parent = app.vault.getAbstractFileByPath(sourcePath)?.parent;
 	return parent && !parent.isRoot() ? parent.path : "";
-}
-
-async function ensureFolder(app: App, folder: string): Promise<string> {
-	if (!folder || folder === "/") return "";
-	const existing = app.vault.getAbstractFileByPath(folder);
-	if (existing instanceof TFolder) return folder;
-	if (existing) throw new Error(`${folder} is a file, not a folder`);
-	// Create each level, since older Obsidian versions do not create parents.
-	let path = "";
-	for (const part of folder.split("/")) {
-		path = path ? `${path}/${part}` : part;
-		if (!app.vault.getAbstractFileByPath(path)) await app.vault.createFolder(path);
-	}
-	return folder;
 }
 
 function uniquePath(app: App, folder: string, base: string, ext: string): string {

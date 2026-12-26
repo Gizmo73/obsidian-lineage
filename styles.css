@@ -204,9 +204,15 @@
 	cursor: default;
 }
 
-/* A depth block: the numbers are only defaults until a click switches it over. */
-.lineage-limits.is-inactive .lineage-spin-value {
-	color: var(--text-faint);
+.lineage-limits button.lineage-whole {
+	width: auto;
+	gap: 4px;
+	padding: 0 6px;
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+.lineage-limits button.lineage-whole.is-active {
+	color: var(--text-accent);
 }
 
 /* Messages under the view */
@@ -255,14 +261,7 @@
 	color: var(--text-muted);
 }
 
-.lineage-suggest-flair {
-	margin-left: 8px;
-	font-size: var(--font-ui-smaller, 12px);
-	color: var(--text-faint);
-}
-
-/* `lineage-married` inline code: a spouse whose note does not exist. */
-.lineage-married-missing {
-	color: var(--text-faint);
-	font-style: italic;
+.lineage-property-names > summary {
+	margin: 1em 0;
+	cursor: var(--cursor, pointer);
 }

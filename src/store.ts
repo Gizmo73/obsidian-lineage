@@ -41,34 +41,36 @@ export function getProp(fm: Record<string, unknown> | undefined, key: string): u
 	return undefined;
 }
 
+/** One person named in a frontmatter value: the target of a wikilink, or just text. */
+type Entry = { link: string } | { text: string };
+
+/** What people write for "nobody" or "not known", which is no mistake. */
+const NOBODY = /^([^\p{L}\p{N}]*|unknown|none|n\/?a|nobody|tb[ac])$/iu;
+
 /**
- * Pull wikilink targets out of a frontmatter value. Plain text is ignored.
- * Also accepts the common unquoted mistake `Mother: [[X]]`, which YAML reads
- * as a nested list ["X"].
+ * The people in a frontmatter value, in order. Also accepts the common unquoted
+ * mistake `Mother: [[X]]`, which YAML reads as a nested list ["X"].
  */
-export function extractLinkTexts(value: unknown): string[] {
-	const out: string[] = [];
-	const visit = (v: unknown, nested: boolean) => {
-		if (typeof v === "string") {
-			const re = /\[\[([^\]]+?)\]\]/g;
-			let m: RegExpExecArray | null;
-			let found = false;
-			while ((m = re.exec(v))) {
-				found = true;
-				const target = m[1].split("|")[0].split("#")[0].trim();
-				if (target) out.push(target);
-			}
-			if (!found && nested && v.trim()) out.push(v.split("|")[0].split("#")[0].trim());
+export function readEntries(value: unknown): Entry[] {
+	const out: Entry[] = [];
+	const target = (link: string) => link.split("|")[0].split("#")[0].trim();
+	const visit = (v: unknown) => {
+		if (typeof v === "string" || typeof v === "number") {
+			const text = String(v).trim();
+			const links = Array.from(text.matchAll(/\[\[([^\]]+?)\]\]/g), (m) => target(m[1])).filter(Boolean);
+			if (links.length) out.push(...links.map((link) => ({ link })));
+			else if (text) out.push({ text });
 		} else if (Array.isArray(v)) {
 			// [[X]] unquoted parses as [["X"]]: an array whose only item is an array of one string.
 			if (v.length === 1 && Array.isArray(v[0]) && v[0].length === 1 && typeof v[0][0] === "string") {
-				visit(v[0][0], true);
+				const link = target(v[0][0]);
+				if (link) out.push({ link });
 			} else {
-				for (const item of v) visit(item, nested);
+				v.forEach(visit);
 			}
 		}
 	};
-	visit(value, false);
+	visit(value);
 	return out;
 }
 
@@ -110,14 +112,27 @@ export function parseRecord(
 		return target.path;
 	};
 
+	/** Links are how people are found, so say when there's a name without one. */
+	const plain = (key: string, text: string) => {
+		if (!NOBODY.test(text)) warn(`${key} is "${text}", which isn't a link, so they aren't in the tree. Write it as "[[${text}]]".`);
+	};
+
+	const links = (key: string): string[] =>
+		readEntries(getProp(fm, key)).flatMap((entry) => {
+			if ("link" in entry) return [entry.link];
+			plain(key, entry.text);
+			return [];
+		});
+
 	const single = (key: string, role: string): PersonId | null => {
-		const texts = extractLinkTexts(getProp(fm, key));
+		const texts = links(key);
 		if (texts.length > 1) warn(`${name} has more than one ${role} link. Only the first is used.`);
 		return texts.length ? toId(texts[0], role) : null;
 	};
 
 	const mother = single(props.mother, "mother");
 	const father = single(props.father, "father");
+	if (father && father === mother) warn(`${name} has the same person as ${props.mother} and ${props.father}. Only ${props.mother} is used.`);
 
 	// Marriage years pair with spouse links by position: the first year goes
 	// with the first spouse, and so on. A blank or "?" entry is an unknown year.
@@ -137,18 +152,20 @@ export function parseRecord(
 		return y;
 	});
 
-	const spouseTexts = extractLinkTexts(getProp(fm, props.spouse));
-	if (marriedAt.length > spouseTexts.length) {
+	// A spouse without a link still takes their year, so the others keep theirs.
+	const spouseEntries = readEntries(getProp(fm, props.spouse));
+	if (marriedAt.length > spouseEntries.length) {
 		const n = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
 		warn(
-			`${name} has ${n(marriedAt.length, `${props.married} year`)} but ${n(spouseTexts.length, "spouse link")}. ` +
+			`${name} has ${n(marriedAt.length, `${props.married} year`)} but ${n(spouseEntries.length, "spouse")}. ` +
 				`Years are matched to spouses in order, so the extra ones are ignored.`,
 		);
 	}
 	const spouses: PersonId[] = [];
 	const marriedYears: [PersonId, number][] = [];
-	spouseTexts.forEach((t, i) => {
-		const id = toId(t, "spouse");
+	spouseEntries.forEach((entry, i) => {
+		if ("text" in entry) return plain(props.spouse, entry.text);
+		const id = toId(entry.link, "spouse");
 		if (!id || spouses.includes(id)) return;
 		spouses.push(id);
 		const y = marriedAt[i];
@@ -156,7 +173,7 @@ export function parseRecord(
 	});
 
 	const raisedBy: PersonId[] = [];
-	for (const t of extractLinkTexts(getProp(fm, props.raisedBy))) {
+	for (const t of links(props.raisedBy)) {
 		const id = toId(t, "raised by");
 		if (!id || raisedBy.includes(id)) continue;
 		if (id === mother || id === father) {
@@ -274,6 +291,11 @@ export class RelationshipStore implements GraphSource {
 		const out = new Set(this.records.get(id)?.spouses ?? []);
 		for (const s of this.spouseRev.get(id) ?? []) if (s !== id) out.add(s);
 		return Array.from(out);
+	}
+
+	/** Whether anyone is recorded as this person's parent, child or spouse, or raised by or raising them. */
+	hasFamily(id: PersonId): boolean {
+		return [this.parents(id), this.raisedBy(id), this.spouses(id), this.children(id), this.raisedChildren(id)].some((list) => list.length > 0);
 	}
 
 	issues(id: PersonId): LineageWarning[] {

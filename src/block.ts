@@ -7,6 +7,7 @@ import {
 	MarkdownSectionInformation,
 	Notice,
 	setIcon,
+	TAbstractFile,
 	TFile,
 } from "obsidian";
 import { writeBlockBody } from "./block-edit";
@@ -17,7 +18,7 @@ import { Layout, layoutTree, Measure, METRICS } from "./layout";
 import type LineagePlugin from "./main";
 import { PanZoom, ViewState } from "./panzoom";
 import { buildViewSvg } from "./svg";
-import { parseBlockOptions, withGenerations } from "./options";
+import { parseBlockOptions, START_LIMITS, withGenerations } from "./options";
 import { LineageWarning } from "./types";
 
 const LARGE_TREE = 300;
@@ -34,11 +35,12 @@ const carryKey = (path: string, source: string) => `${path}\u0000${source}`;
 /** One rendered `lineage` code block. Owns its listeners and cleans up on unload. */
 export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 	hoverPopover: HoverPopover | null = null;
+	private note: TAbstractFile | null;
 	private panzoom: PanZoom | null = null;
 	private lastSeed: string | null = null;
 	private refreshSoon = debounce(() => this.render(false), 300, true);
-	/** Generation limits set with the controls, drawn at once and saved shortly after. */
-	private limits: Generations | null = null;
+	/** What the controls were set to, drawn at once and saved shortly after. Null limits are the whole family. */
+	private chosen: { limits: Generations | null } | null = null;
 	private saveTimer: number | null = null;
 	/** Where the block was at the last click, in case it cannot be asked once unloading. */
 	private lastSection: MarkdownSectionInformation | null = null;
@@ -54,6 +56,12 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		private ctx: MarkdownPostProcessorContext,
 	) {
 		super(containerEl);
+		this.note = plugin.app.vault.getAbstractFileByPath(ctx.sourcePath);
+	}
+
+	/** Where the note is now: Obsidian may keep the block when the note is renamed. */
+	private get notePath(): string {
+		return this.note?.path ?? this.ctx.sourcePath;
 	}
 
 	onload(): void {
@@ -61,12 +69,11 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		for (const type of ["click", "mousedown", "pointerdown"] as const) {
 			this.registerDomEvent(this.containerEl, type, (e) => e.stopPropagation());
 		}
-		const key = carryKey(this.ctx.sourcePath, this.source);
+		const key = carryKey(this.notePath, this.source);
 		this.carried = carriedViews.get(key) ?? null;
 		carriedViews.delete(key);
 		this.render(true);
 		this.register(this.plugin.index.subscribe(() => this.refreshSoon()));
-		this.register(this.plugin.onSettingsChange(() => this.refreshSoon()));
 	}
 
 	onunload(): void {
@@ -99,26 +106,25 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 	}
 
 	private renderTree(el: HTMLElement, previous: ViewState | null): void {
-		const { settings, index } = this.plugin;
-		const opts = parseBlockOptions(this.source, {
-			depth: settings.defaultDepth,
-			height: settings.defaultHeight,
-			ancestors: settings.defaultAncestors,
-			descendants: settings.defaultDescendants,
-		});
-		if (!opts.seed) {
-			el.createDiv({ cls: "lineage-error", text: "No seed given. Add a line like: seed: [[Person Name]]" });
+		const { index } = this.plugin;
+		const opts = parseBlockOptions(this.source);
+		index.ensureBuilt();
+		const seedFile = opts.seed ? index.resolve(opts.seed, this.notePath) : this.note instanceof TFile ? this.note : null;
+		if (!seedFile) {
+			el.createDiv({ cls: "lineage-error", text: `There's no note called "${opts.seed ?? this.notePath}". Was it renamed? Change the seed line in this block.` });
 			return;
 		}
-		index.ensureBuilt();
-		const seedFile = index.resolve(opts.seed, this.ctx.sourcePath);
-		if (!seedFile) {
-			el.createDiv({ cls: "lineage-error", text: `Seed note not found: ${opts.seed}` });
+		if (!opts.seed && !index.store.hasFamily(seedFile.path) && !index.store.issues(seedFile.path).length) {
+			const { mother, father, spouse } = this.plugin.settings;
+			el.createDiv({
+				cls: "lineage-error",
+				text: `This note has no family yet. Give it a ${mother}, ${father} or ${spouse} property that links to another note, or add a line such as "seed: [[Ann]]" to this block to show someone else's.`,
+			});
 			return;
 		}
 
-		const generations = this.limits ?? opts.generations;
-		const tree = buildTree(index.store, seedFile.path, generations ?? opts.depth);
+		const limits = this.chosen ? this.chosen.limits : opts.generations;
+		const tree = buildTree(index.store, seedFile.path, limits);
 		const layout = layoutTree(tree, makeMeasure());
 		const warnings: LineageWarning[] = [
 			...opts.problems.map((message) => ({ message })),
@@ -130,13 +136,13 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		viewport.style.height = `${opts.height}px`;
 		const { svg, stage } = buildViewSvg(document, layout, tree.seed);
 		viewport.appendChild(svg);
-		wireLinks(this.plugin.app, svg, this, () => this.ctx.sourcePath);
+		wireLinks(this.plugin.app, svg, this, () => this.notePath);
 
 		const panzoom = new PanZoom(viewport, stage, layout);
 		this.panzoom = panzoom;
 		// Controls first, so fitting can leave room for them.
 		this.buildToolbar(viewport, layout, seedFile.basename);
-		this.buildLimits(viewport, generations ?? { ancestors: settings.defaultAncestors, descendants: settings.defaultDescendants }, !generations);
+		this.buildLimits(viewport, limits);
 		if (previous && this.lastSeed === seedFile.path) panzoom.restore(previous);
 		else if (this.carried) panzoom.restore(this.carried);
 		else panzoom.fit();
@@ -146,9 +152,7 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		if (tree.persons.size > LARGE_TREE) {
 			el.createDiv({
 				cls: "lineage-notice",
-				text: `This tree has ${tree.persons.size} people. ${
-					generations ? "Fewer generations" : "A lower depth"
-				} will be quicker to draw and easier to read.`,
+				text: `This tree has ${tree.persons.size} people. Fewer generations will be quicker to draw and easier to read.`,
 			});
 		}
 		if (warnings.length) this.buildWarnings(el, warnings);
@@ -167,27 +171,41 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		const { app } = this.plugin;
 		button("maximize", "Fit to view", () => this.panzoom?.fit());
 		button("file-down", "Export PDF", () =>
-			exportTree(app, this.plugin.settings, layout, seedName, this.ctx.sourcePath, "pdf"),
+			exportTree(app, this.plugin.settings, layout, seedName, this.notePath, "pdf"),
 		);
 		button("file-image", "Export SVG", () =>
-			exportTree(app, this.plugin.settings, layout, seedName, this.ctx.sourcePath, "svg"),
+			exportTree(app, this.plugin.settings, layout, seedName, this.notePath, "svg"),
 		);
-		button("refresh-cw", "Refresh", () => {
-			this.plugin.index.invalidate();
-			this.render(true);
-		});
 	}
 
-	/**
-	 * Up and down steppers in the top-left corner. On a block that uses depth
-	 * they start from the default limits, and the first click switches it over.
-	 */
-	private buildLimits(viewport: HTMLElement, shown: Generations, inactive: boolean) {
+	/** In the top-left corner: the whole family, or how many generations up and down. */
+	private buildLimits(viewport: HTMLElement, limits: Generations | null) {
 		const box = viewport.createDiv({ cls: "lineage-limits" });
-		if (inactive) {
-			box.addClass("is-inactive");
-			box.setAttr("aria-label", "This tree counts hops (depth). Changing these switches it to generations up and down.");
+		const whole = box.createEl("button", {
+			cls: "lineage-button lineage-whole clickable-icon",
+			attr: { "aria-label": limits ? "Show the whole family" : "Showing the whole family. Click to choose how many generations.", "data-step": "whole" },
+		});
+		setIcon(whole.createSpan({ cls: "lineage-spin-icon" }), "users");
+		whole.createSpan({ text: "Whole family" });
+		whole.toggleClass("is-active", !limits);
+		whole.setAttr("aria-pressed", String(!limits));
+		whole.addEventListener("click", (e) => {
+			e.preventDefault();
+			this.choose(limits ? null : START_LIMITS, "whole", true);
+		});
+		if (limits) this.buildSteppers(box, limits);
+
+		if (this.focusStep) {
+			const buttons = Array.from(box.querySelectorAll<HTMLButtonElement>("button"));
+			const target = buttons.find((b) => b.dataset.step === this.focusStep);
+			// At 0 the minus button is disabled, so move to its plus button.
+			const usable = target && !target.disabled ? target : target?.parentElement?.querySelector<HTMLButtonElement>("button:not([disabled])");
+			usable?.focus({ preventScroll: true });
+			this.focusStep = null;
 		}
+	}
+
+	private buildSteppers(box: HTMLElement, shown: Generations) {
 		const spin = (key: keyof Generations, icon: string, label: string) => {
 			const group = box.createDiv({ cls: "lineage-spin", attr: { role: "group", "aria-label": label } });
 			setIcon(group.createSpan({ cls: "lineage-spin-icon" }), icon);
@@ -201,7 +219,7 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 				b.disabled = shown[key] + delta < 0;
 				b.addEventListener("click", (e) => {
 					e.preventDefault();
-					this.changeLimit(shown, key, delta, id);
+					this.choose({ ...shown, [key]: Math.max(0, shown[key] + delta) }, id, false);
 				});
 			};
 			step(-1);
@@ -210,24 +228,13 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		};
 		spin("ancestors", "arrow-up", "Generations up");
 		spin("descendants", "arrow-down", "Generations down");
-
-		if (this.focusStep) {
-			const buttons = Array.from(box.querySelectorAll<HTMLButtonElement>("button"));
-			const target = buttons.find((b) => b.dataset.step === this.focusStep);
-			// At 0 the minus button is disabled, so move to its plus button.
-			const usable = target && !target.disabled ? target : target?.parentElement?.querySelector<HTMLButtonElement>("button:not([disabled])");
-			usable?.focus({ preventScroll: true });
-			this.focusStep = null;
-		}
 	}
 
-	private changeLimit(shown: Generations, key: keyof Generations, delta: number, stepId: string) {
-		const next = { ...shown, [key]: Math.max(0, shown[key] + delta) };
-		if (next[key] === shown[key]) return;
-		this.limits = next;
+	private choose(limits: Generations | null, stepId: string, fit: boolean) {
+		this.chosen = { limits };
 		this.lastSection = this.ctx.getSectionInfo(this.containerEl) ?? this.lastSection;
 		this.focusStep = stepId;
-		this.render(false);
+		this.render(fit);
 		if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
 		this.saveTimer = window.setTimeout(() => {
 			this.saveTimer = null;
@@ -235,15 +242,15 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		}, SAVE_DELAY);
 	}
 
-	/** Write the current limits into the note, replacing any depth line. */
+	/** Write the choice into the note. */
 	private async save(): Promise<void> {
-		if (!this.limits) return;
-		const newSource = withGenerations(this.source, this.limits);
+		if (!this.chosen) return;
+		const newSource = withGenerations(this.source, this.chosen.limits);
 		if (newSource === this.source) return;
 		const { app } = this.plugin;
 		const info = this.ctx.getSectionInfo(this.containerEl) ?? this.lastSection;
-		const file = app.vault.getAbstractFileByPath(this.ctx.sourcePath);
-		const key = carryKey(this.ctx.sourcePath, newSource);
+		const file = this.note;
+		const key = carryKey(this.notePath, newSource);
 		// Saving redraws the block, so pass the pan and zoom on to its replacement.
 		if (this.panzoom?.touched) carriedViews.set(key, { ...this.panzoom.state });
 		let ok = false;
@@ -260,7 +267,7 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		carriedViews.delete(key);
 		if (!this.saveFailed) {
 			this.saveFailed = true;
-			new Notice("Lineage couldn't save the new generations into the note, because the block has moved or changed. Edit the block to keep them.");
+			new Notice("Lineage couldn't save your choice into the note, because the block has moved or changed. Edit the block to keep it.");
 		}
 	}
 
@@ -268,7 +275,7 @@ export class LineageBlock extends MarkdownRenderChild implements HoverParent {
 		const details = el.createEl("details", { cls: "lineage-warnings" });
 		details.createEl("summary", { text: warnings.length === 1 ? "1 warning" : `${warnings.length} warnings` });
 		const list = details.createEl("ul");
-		wireLinks(this.plugin.app, list, this, () => this.ctx.sourcePath);
+		wireLinks(this.plugin.app, list, this, () => this.notePath);
 		for (const w of warnings) {
 			const li = list.createEl("li");
 			if (w.path) {

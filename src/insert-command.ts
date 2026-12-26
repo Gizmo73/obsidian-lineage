@@ -1,45 +1,44 @@
-import { App, Editor, FuzzyMatch, FuzzySuggestModal, normalizePath, Notice, renderResults, SuggestModal, TFile } from "obsidian";
-import { blockInsertion, countChoices, formatBlock, seedCandidates } from "./insert";
+import { App, Editor, FuzzyMatch, FuzzySuggestModal, Notice, renderResults, TFile } from "obsidian";
+import { formatBlock, placeBlock, sortPeople } from "./insert";
 import type LineagePlugin from "./main";
 
-/** Pick a seed note, then ancestors, then descendants, and insert a lineage block at the cursor. */
+/** Pick a person and insert their family tree at the cursor. */
 export function insertFamilyTree(plugin: LineagePlugin, editor: Editor, sourcePath: string): void {
-	const { app, settings } = plugin;
-	const folder = settings.seedFolder ? normalizePath(settings.seedFolder) : "";
-	const files = seedCandidates(app.vault.getMarkdownFiles(), folder, sourcePath);
-	if (!files.length) {
-		new Notice(folder ? `No notes found in "${folder}". Check the people folder in Lineage settings.` : "No notes to pick from.");
+	const { app, index, settings } = plugin;
+	index.ensureBuilt();
+	const people = sortPeople(
+		app.vault.getMarkdownFiles().filter((f) => index.store.hasFamily(f.path)),
+		sourcePath,
+	);
+	if (!people.length) {
+		const [mother, father, spouse] = [settings.mother, settings.father, settings.spouse].map((p) => p.toLowerCase());
+		new Notice(`There are no families yet. Give a person's note a ${mother}, ${father} or ${spouse} property that links to another note, such as "[[Ann]]".`, 10000);
 		return;
 	}
-	new SeedModal(app, files, (seed) => {
-		new CountModal(app, ANCESTORS, settings.defaultAncestors, (ancestors) => {
-			new CountModal(app, DESCENDANTS, settings.defaultDescendants, (descendants) => {
-				const linktext = app.metadataCache.fileToLinktext(seed, sourcePath, true);
-				const from = editor.getCursor("from");
-				const block = formatBlock(linktext, { ancestors, descendants });
-				const text = blockInsertion(block, editor.getLine(from.line).slice(0, from.ch));
-				editor.replaceRange(text, from, editor.getCursor("to"));
-				editor.setCursor(editor.offsetToPos(editor.posToOffset(from) + text.length));
-				editor.focus();
-			}).open();
-		}).open();
+	new PersonModal(app, people, (person) => {
+		const link = person.path === sourcePath ? undefined : app.metadataCache.fileToLinktext(person, sourcePath, true);
+		const at = (which: "from" | "to") => editor.posToOffset(editor.getCursor(which));
+		const { from, to, text } = placeBlock(editor.getValue(), at("from"), at("to"), formatBlock(link));
+		editor.replaceRange(text, editor.offsetToPos(from), editor.offsetToPos(to));
+		editor.setCursor(editor.offsetToPos(from + text.length));
+		editor.focus();
 	}).open();
 }
 
-class SeedModal extends FuzzySuggestModal<TFile> {
-	private duplicates: Set<string>;
+/** Lists people with a parent, child, spouse or someone who raised them. */
+class PersonModal extends FuzzySuggestModal<TFile> {
+	private duplicates = new Set<string>();
 
 	constructor(
 		app: App,
-		private files: TFile[],
+		private people: TFile[],
 		private onPick: (file: TFile) => void,
 	) {
 		super(app);
-		this.setPlaceholder("Seed: the person the tree starts from");
-		this.emptyStateText = "No matching notes.";
+		this.setPlaceholder("Whose family?");
+		this.emptyStateText = "Nobody by that name has any family yet.";
 		const seen = new Set<string>();
-		this.duplicates = new Set();
-		for (const f of files) {
+		for (const f of people) {
 			const key = f.basename.toLowerCase();
 			if (seen.has(key)) this.duplicates.add(key);
 			seen.add(key);
@@ -47,7 +46,7 @@ class SeedModal extends FuzzySuggestModal<TFile> {
 	}
 
 	getItems(): TFile[] {
-		return this.files;
+		return this.people;
 	}
 
 	getItemText(file: TFile): string {
@@ -64,60 +63,5 @@ class SeedModal extends FuzzySuggestModal<TFile> {
 
 	onChooseItem(file: TFile): void {
 		this.onPick(file);
-	}
-}
-
-interface CountKind {
-	placeholder: string;
-	label: (n: number) => string;
-	/** What a count brings in, for the first few. */
-	notes: string[];
-}
-
-const ANCESTORS: CountKind = {
-	placeholder: "Ancestors: generations up from the seed",
-	label: (n) => `${generations(n)} up`,
-	notes: ["Nobody above the seed", "Parents and siblings", "Grandparents, aunts, uncles and cousins", "Great-grandparents and second cousins"],
-};
-
-const DESCENDANTS: CountKind = {
-	placeholder: "Descendants: generations down from the seed",
-	label: (n) => `${generations(n)} down`,
-	notes: ["Nobody below the seed", "Children", "Grandchildren", "Great-grandchildren"],
-};
-
-function generations(n: number): string {
-	return n === 1 ? "1 generation" : `${n} generations`;
-}
-
-class CountModal extends SuggestModal<number> {
-	constructor(
-		app: App,
-		private kind: CountKind,
-		private defaultCount: number,
-		private onPick: (n: number) => void,
-	) {
-		super(app);
-		this.setPlaceholder(kind.placeholder);
-		this.emptyStateText = "Type a whole number, 0 or more.";
-		this.setInstructions([
-			{ command: "↵", purpose: "choose" },
-			{ command: "esc", purpose: "cancel" },
-		]);
-	}
-
-	getSuggestions(query: string): number[] {
-		return countChoices(query, this.defaultCount);
-	}
-
-	renderSuggestion(n: number, el: HTMLElement): void {
-		const title = el.createDiv({ text: this.kind.label(n) });
-		if (n === this.defaultCount) title.createSpan({ cls: "lineage-suggest-flair", text: "default" });
-		const note = this.kind.notes[n];
-		if (note) el.createDiv({ cls: "lineage-suggest-note", text: note });
-	}
-
-	onChooseSuggestion(n: number): void {
-		this.onPick(n);
 	}
 }

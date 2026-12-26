@@ -18,11 +18,10 @@ const treesJs = await esbuild.build({
 			import { buildTree } from "./src/graph";
 			const { store } = loadVault();
 			const cases = [
-				["tamsin-10", "People/Tamsin Thornvale.md", 10],
-				["brannoc-1", "People/Brannoc Thornvale.md", 1],
-				["brannoc-3", "People/Brannoc Thornvale.md", 3],
-				["vesper-5", "Edge cases/Vesper Loop.md", 5],
-				["ember-2", "Edge cases/Ember Marsh.md", 2],
+				["tamsin-whole", "People/Tamsin Thornvale.md", null],
+				["brannoc-0", "People/Brannoc Thornvale.md", { ancestors: 0, descendants: 0 }],
+				["vesper-whole", "Edge cases/Vesper Loop.md", null],
+				["ember-whole", "Edge cases/Ember Marsh.md", null],
 				["brannoc-up2-down1", "People/Brannoc Thornvale.md", { ancestors: 2, descendants: 1 }],
 			];
 			console.log(JSON.stringify(cases.map(([n, s, d]) => {

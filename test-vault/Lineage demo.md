@@ -2,35 +2,20 @@
 
 Open this vault in Obsidian with the plugin installed (see the repo README).
 
-## Depth 0 (seed only)
+## Whole family
 
 ```lineage
 seed: [[Brannoc Thornvale]]
-depth: 0
-height: 160
-```
-
-## Depth 1 (parents, spouses, children)
-
-```lineage
-seed: [[Brannoc Thornvale]]
-depth: 1
-height: 360
-```
-
-## Depth 3
-
-```lineage
-seed: [[Brannoc Thornvale]]
-depth: 3
-```
-
-## Depth 10 (everything reachable)
-
-```lineage
-seed: [[Tamsin Thornvale]]
-depth: 10
 height: 650
+```
+
+## Only Brannoc and his wives
+
+```lineage
+seed: [[Brannoc Thornvale]]
+ancestors: 0
+descendants: 0
+height: 160
 ```
 
 ## Generations: 2 up, 1 down
@@ -48,7 +33,8 @@ height: 420
 
 ```lineage
 seed: [[Aelira Hale]]
-depth: 1
+ancestors: 0
+descendants: 1
 height: 300
 ```
 
@@ -58,7 +44,6 @@ Ember's parents never married. Oda Marsh raised her, and also Finch, a foundling
 
 ```lineage
 seed: [[Ember Marsh]]
-depth: 2
 height: 220
 ```
 
@@ -66,7 +51,6 @@ height: 220
 
 ```lineage
 seed: [[Vesper Loop]]
-depth: 5
 height: 360
 ```
 
